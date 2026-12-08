@@ -99,3 +99,8 @@ telegram_quality_analyzer/
 ```bash
 git clone https://github.com/neoxsoft111-glitch/telegram-quality-analyzer.git
 cd telegram-quality-analyzer
+
+## 🎥 Демонстрация
+
+Смотрите видео с демонстрацией работы проекта:  
+📹 [Скачать видео проекта](https://github.com/neoxsoft111-glitch/telegram-quality-analyzer/releases/download/v1.0.0/default.mp4)
