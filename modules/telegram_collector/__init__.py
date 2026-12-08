@@ -1,0 +1,1 @@
+"""Пакет telegram_collector модулей."""
