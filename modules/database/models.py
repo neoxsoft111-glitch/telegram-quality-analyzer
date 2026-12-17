@@ -6,7 +6,6 @@ Base = declarative_base()
 
 
 class Chat(Base):
-    """Таблица чатов."""
     __tablename__ = "chats"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -18,7 +17,6 @@ class Chat(Base):
 
 
 class User(Base):
-    """Таблица пользователей."""
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -31,7 +29,6 @@ class User(Base):
 
 
 class Message(Base):
-    """Таблица сообщений."""
     __tablename__ = "messages"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
@@ -40,7 +37,18 @@ class Message(Base):
     text = Column(Text, nullable=True)
     message_date = Column(DateTime, default=datetime.utcnow)
     analyzed = Column(Boolean, default=False)
+    analysis_error = Column(Boolean, default=False)  # NEW: флаг ошибки анализа
     created_at = Column(DateTime, default=datetime.utcnow)
+
+    # NEW: поля для медиа
+    has_media = Column(Boolean, default=False)
+    media_type = Column(String, nullable=True)  # photo, video, document, voice, sticker
+    media_file_id = Column(String, nullable=True)
+    caption = Column(Text, nullable=True)
+
+    # NEW: поля для редактирования
+    is_edited = Column(Boolean, default=False)
+    edited_at = Column(DateTime, nullable=True)
 
     chat = relationship("Chat", back_populates="messages")
     user = relationship("User", back_populates="messages")
@@ -48,7 +56,6 @@ class Message(Base):
 
 
 class QualityIssue(Base):
-    """Таблица проблем качества."""
     __tablename__ = "quality_issues"
 
     id = Column(Integer, primary_key=True, autoincrement=True)

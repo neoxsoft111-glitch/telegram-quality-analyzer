@@ -1,3 +1,5 @@
+"""Оркестратор — соединяет все модули."""
+
 import asyncio
 import logging
 import signal
@@ -33,6 +35,7 @@ class Orchestrator:
         self._analysis_interval = 60
 
     async def _periodic_analysis(self):
+        """Цикл анализа: проверяет новые сообщения каждые 60 секунд."""
         logger.info(f"Анализатор запущен (интервал: {self._analysis_interval}с)")
 
         while self._running:
@@ -40,13 +43,25 @@ class Orchestrator:
                 trigger = self.admin.dp.get("trigger_analysis", False)
                 if trigger:
                     self.admin.dp["trigger_analysis"] = False
+                    logger.info("Получен ручной запрос на анализ от админа")
 
                 unanalyzed = await self.db.get_unanalyzed_messages(limit=50)
 
                 if unanalyzed:
                     logger.info(f"Найдено {len(unanalyzed)} непроанализированных сообщений")
-                    count = await self.analyzer.analyze_batch(unanalyzed, self.db)
-                    logger.info(f"Проанализировано сообщений: {count}")
+                    stats = await self.analyzer.analyze_batch(unanalyzed, self.db)
+                    total_stats = await self.db.get_analysis_stats()
+                    stats["total"] = total_stats["total"]
+
+                    logger.info(
+                        f"Анализ завершён: "
+                        f"проанализировано={stats['analyzed']}, "
+                        f"ошибок={stats['errors']}, "
+                        f"пропущено={stats['skipped']}, "
+                        f"найдено проблем={stats['issues_found']}"
+                    )
+
+                    await self.admin.send_analysis_complete(stats)
                 else:
                     logger.debug("Нет новых сообщений для анализа")
 
@@ -56,6 +71,7 @@ class Orchestrator:
             await asyncio.sleep(self._analysis_interval)
 
     async def run(self):
+        """Запуск всех модулей приложения."""
         self._running = True
 
         await self.db.init_db()
@@ -68,6 +84,7 @@ class Orchestrator:
             except NotImplementedError:
                 pass
 
+        # ЗАПУСКАЕМ ВСЕ ТРИ ЗАДАЧИ
         tasks = [
             asyncio.create_task(self.collector.start(), name="collector"),
             asyncio.create_task(self.admin.start(), name="admin"),
@@ -75,9 +92,17 @@ class Orchestrator:
         ]
 
         logger.info("🚀 Все модули запущены")
-        await asyncio.gather(*tasks, return_exceptions=True)
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for task, result in zip(tasks, results):
+            if isinstance(result, Exception):
+                logger.error(
+                    f"Задача '{task.get_name()}' упала с ошибкой: {result}",
+                    exc_info=result,
+                )
 
     async def shutdown(self):
+        """Корректное завершение работы приложения."""
         if not self._running:
             return
 

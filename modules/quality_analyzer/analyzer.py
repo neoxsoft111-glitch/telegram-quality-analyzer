@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 import aiohttp
 
 from modules.database.models import Message
@@ -55,11 +55,14 @@ class QualityAnalyzer:
         if self._session and not self._session.closed:
             await self._session.close()
 
-    async def analyze_message(self, message: Message) -> List[Dict[str, Any]]:
+    async def analyze_message(self, message: Message) -> Tuple[List[Dict[str, Any]], bool]:
+        """
+        Возвращает (список_проблем, флаг_ошибки).
+        Если флаг_ошибки=True — анализ не удался, сообщение не должно считаться проверенным.
+        """
         if not message.text or len(message.text.strip()) < 5:
-            return []
+            return [], False  # Пропускаем, не ошибка
 
-        # Безопасный доступ к связанным объектам (решение DetachedInstanceError)
         try:
             user_name = message.user.username if message.user else None
             if not user_name:
@@ -83,65 +86,73 @@ class QualityAnalyzer:
         )
 
         try:
-            return await self._call_gemini(user_prompt)
+            issues, error = await self._call_gemini(user_prompt)
+            return issues, error
         except Exception as e:
             logger.error(f"Ошибка анализа #{message.id}: {e}", exc_info=True)
-            return []
+            return [], True  # Ошибка — не помечать как проанализированное
 
-    async def _call_gemini(self, user_prompt: str) -> List[Dict[str, Any]]:
-        headers = {
-            "Content-Type": "application/json",
-        }
+    async def _call_gemini(self, user_prompt: str) -> Tuple[List[Dict[str, Any]], bool]:
+        """Возвращает (issues, is_error)."""
+        headers = {"Content-Type": "application/json"}
 
         payload = {
-            "contents": [
-                {"role": "user", "parts": [{"text": user_prompt}]}
-            ],
-            "systemInstruction": {
-                "parts": [{"text": QUALITY_ANALYSIS_PROMPT}]
-            },
-            "generationConfig": {
-                "temperature": 0.2,
-                "maxOutputTokens": 1000,
-            },
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "systemInstruction": {"parts": [{"text": QUALITY_ANALYSIS_PROMPT}]},
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1000},
         }
 
         session = await self._get_session()
         url = f"{self.api_url}?key={self.api_key}"
 
-        # Повторные попытки при ошибке 503 (перегрузка модели)
         max_retries = 3
         for attempt in range(max_retries):
             try:
                 async with session.post(url, headers=headers, json=payload) as response:
                     if response.status == 503:
                         wait_time = 5 * (attempt + 1)
-                        logger.warning(
-                            f"Gemini перегружен (503). Повторная попытка {attempt + 1}/{max_retries} через {wait_time}с..."
-                        )
+                        logger.warning(f"Gemini перегружен (503). Повтор {attempt + 1}/{max_retries} через {wait_time}с...")
+                        await asyncio.sleep(wait_time)
+                        continue
+                    if response.status == 429:
+                        wait_time = 10 * (attempt + 1)
+                        logger.warning(f"Gemini rate limit (429). Ждём {wait_time}с...")
                         await asyncio.sleep(wait_time)
                         continue
                     if response.status != 200:
                         error_text = await response.text()
                         logger.error(f"Gemini API error {response.status}: {error_text}")
-                        return []
+                        return [], True  # Ошибка API
                     data = await response.json()
 
+                # Проверяем, что ответ валидный
+                candidates = data.get("candidates", [])
+                if not candidates:
+                    logger.warning(f"Gemini вернул пустой candidates для сообщения")
+                    return [], True
+
                 raw_text = (
-                    data.get("candidates", [{}])[0]
+                    candidates[0]
                     .get("content", {})
                     .get("parts", [{}])[0]
                     .get("text", "")
                 )
-                return self._parse_gemini_response(raw_text)
+
+                if not raw_text.strip():
+                    logger.warning(f"Gemini вернул пустой текст")
+                    return [], True
+
+                issues = self._parse_gemini_response(raw_text)
+                return issues, False  # Успех
+
             except Exception as e:
                 logger.error(f"Ошибка запроса к Gemini (попытка {attempt + 1}): {e}")
                 if attempt < max_retries - 1:
                     await asyncio.sleep(5)
                 else:
-                    return []
+                    return [], True
 
-        return []
+        return [], True
 
     def _parse_gemini_response(self, raw_text: str) -> List[Dict[str, Any]]:
         try:
@@ -178,10 +189,20 @@ class QualityAnalyzer:
             })
         return validated
 
-    async def analyze_batch(self, messages: List[Message], db: DatabaseRepository) -> int:
-        analyzed_count = 0
+    async def analyze_batch(self, messages: List[Message], db: DatabaseRepository) -> Dict[str, int]:
+        """Возвращает статистику: {analyzed, errors, skipped}."""
+        stats = {"analyzed": 0, "errors": 0, "skipped": 0, "issues_found": 0}
+
         for message in messages:
-            issues = await self.analyze_message(message)
+            issues, error = await self.analyze_message(message)
+
+            if error:
+                # Ошибка анализа — НЕ помечаем как проанализированное
+                logger.warning(f"Сообщение #{message.id}: ошибка анализа, будет повторено")
+                stats["errors"] += 1
+                continue
+
+            # Сохраняем проблемы (если есть)
             for issue in issues:
                 await db.save_quality_issue(
                     message_id=message.id,
@@ -190,8 +211,13 @@ class QualityAnalyzer:
                     description=issue["description"],
                     score=issue["score"],
                 )
-            await db.mark_message_analyzed(message.id)
-            analyzed_count += 1
+
+            # Помечаем как проанализированное (даже если проблем нет)
+            await db.mark_message_analyzed(message.id, error=False)
+            stats["analyzed"] += 1
+            stats["issues_found"] += len(issues)
+
             if issues:
                 logger.info(f"Сообщение #{message.id}: найдено {len(issues)} проблем")
-        return analyzed_count
+
+        return stats
