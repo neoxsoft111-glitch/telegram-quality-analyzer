@@ -103,4 +103,4 @@ cd telegram-quality-analyzer
 ## 🎥 Демонстрация
 
 Смотрите видео с демонстрацией работы проекта:  
-📹 [Скачать видео проекта](https://github.com/neoxsoft111-glitch/telegram-quality-analyzer/releases/download/v1.0.0/default.mp4)
+📹 [Скачать видео проекта](https://github.com/neoxsoft111-glitch/telegram-quality-analyzer/releases/tag/v1.0.0)
